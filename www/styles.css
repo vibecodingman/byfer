@@ -464,6 +464,9 @@ textarea{resize:vertical;min-height:64px}
 .space-publish-btn{min-width:138px}
 .space-composer-note{font-size:11px;color:var(--muted);margin-top:10px}
 .space-composer-card .staged{margin:10px 0 0}
+.space-members-card{margin-top:14px}
+.space-members-card h3{margin:0 0 10px;font-size:16px}
+.space-members-card #memberList{color:var(--ink)}
 @media(max-width:560px){
   .space-search-card{padding:13px}
   .space-header-card,.space-composer-card{padding:14px}
