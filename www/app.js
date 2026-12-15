@@ -903,7 +903,7 @@ async function loadSpaces() {
       var r = await sb.from('spaces')
         .select('id,type,name,description,privacy,comments_enabled,is_archived,owner_id,avatar_url,' +
                 'owner:profiles!spaces_owner_id_fkey(display_name,username),members:space_members(count)')
-        .in('id', ids).eq('type', 'channel').order('created_at', { ascending: false });
+        .in('id', ids).order('created_at', { ascending: false });
       if (r.error) { fail('Каналы не загрузились: ' + r.error.message); return; }
       rows = r.data || [];
     }
@@ -959,10 +959,10 @@ function spaceCardHtml(s) {
     : s._pending
       ? '<span class="badge gray">Заявка отправлена</span>'
       : '<button class="btn primary" data-join="' + s.id + '">' +
-        (s.privacy === 'private' ? 'Запросить доступ' : (s.type === 'channel' ? 'Подписаться' : 'Вступить')) +
+        (s.privacy === 'private' ? 'Запросить доступ' : (s.type === 'channel' ? 'Подписаться' : 'Вступить в группу')) +
         '</button>';
   return '<div class="card space-card"><div class="space-row"><div class="space-ico">' + (s.avatar_url ? avatarMarkup({display_name:s.name,avatar_url:s.avatar_url}, 'space-avatar') : ini(s.name)) + '</div>' +
-    '<div class="grow"><div><b>' + esc(s.name) + '</b> <span class="badge gray">' + (s.type === 'channel' ? 'Канал' : 'Сообщество') + '</span>' +
+    '<div class="grow"><div><b>' + esc(s.name) + '</b> <span class="badge gray">' + (s.type === 'channel' ? 'Канал' : 'Группа') + '</span>' +
     ' <span class="badge gray">' + (s.privacy === 'private' ? 'Закрытое' : 'Открытое') + '</span>' +
     (s.is_archived ? ' <span class="badge gray">В архиве</span>' : '') + '</div>' +
     '<div class="sub">' + nf(s._count) + ' участников · владелец @' + esc((s.owner || {}).username || '—') + '</div>' +
@@ -982,10 +982,18 @@ function renderSpaceList() {
   CURRENT_SPACE = null;
   var input = $('#spaceSearchInput');
   var term = input ? input.value.trim() : '';
-  var html = spaceSectionHtml('Мои каналы', 'Все каналы, на которые вы подписаны', SPACES,
-    'Вы пока не подписаны ни на один канал. Найдите интересный канал через поиск выше.');
-  if (term) html += spaceSectionHtml('Результаты поиска', 'Каналы и сообщества по вашему запросу', SPACE_SEARCH_RESULTS,
-    'Ничего не найдено. Попробуйте другое название или ключевое слово.');
+  var channels = SPACES.filter(function (s) { return s.type === 'channel'; });
+  var groups = SPACES.filter(function (s) { return s.type !== 'channel'; });
+  var html = spaceSectionHtml('Мои каналы', 'Каналы, на которые вы подписаны', channels,
+    'У вас пока нет каналов. Найдите интересные каналы через поиск выше.');
+  html += spaceSectionHtml('Мои группы', 'Группы, в которых вы состоите', groups,
+    'Вы пока не вступили ни в одну группу. Найдите группу через поиск выше.');
+  if (term) {
+    var foundChannels = SPACE_SEARCH_RESULTS.filter(function (s) { return s.type === 'channel'; });
+    var foundGroups = SPACE_SEARCH_RESULTS.filter(function (s) { return s.type !== 'channel'; });
+    html += spaceSectionHtml('Каналы в результатах поиска', 'Подходящие каналы', foundChannels, 'Каналы по этому запросу не найдены.');
+    html += spaceSectionHtml('Группы в результатах поиска', 'Группы, в которые можно вступить', foundGroups, 'Группы по этому запросу не найдены.');
+  }
   $('#spaceView').innerHTML = html;
 }
 
@@ -1001,7 +1009,7 @@ if ($('#spaceSearchInput')) {
 async function openSpaceById(spaceId) {
   if (CURRENT_SPACE && CURRENT_SPACE.id === spaceId) return openSpace(CURRENT_SPACE);
   var r = await sb.from('spaces').select('id,type,name,description,privacy,comments_enabled,is_archived,owner_id,avatar_url,owner:profiles!spaces_owner_id_fkey(display_name,username),members:space_members(count)').eq('id', spaceId).maybeSingle();
-  if (r.error || !r.data) return toast('Канал недоступен или удалён');
+  if (r.error || !r.data) return toast('Пространство недоступно или удалено');
   var role = SPACE_MY_ROLES[spaceId] || null;
   if (!role) { var m = await sb.from('space_members').select('role').eq('space_id', spaceId).eq('user_id', ME.id).maybeSingle(); if (!m.error && m.data) role = m.data.role; }
   var s = decorateSpaceRows([r.data])[0]; s._myRole = role;
@@ -1010,14 +1018,14 @@ async function openSpaceById(spaceId) {
 
 async function uploadSpaceAvatar(space, file) {
   if (!space || !space.id || !file || !/^image\//i.test(file.type || '')) return toast('Выберите файл изображения');
-  if (file.size > 5 * 1024 * 1024) return toast('Аватар канала должен быть не больше 5 МБ');
+  if (file.size > 5 * 1024 * 1024) return toast('Аватар должен быть не больше 5 МБ');
   var path = ME.id + '/spaces/' + space.id + '/avatar-' + Date.now() + '-' + file.name.replace(/[^\w.-]+/g, '_').slice(-40);
   var up = await sb.storage.from('attachments').upload(path, file, {contentType:file.type,upsert:false});
   if (up.error) return fail('Не удалось загрузить аватар: ' + up.error.message);
   var saved = await sb.from('spaces').update({avatar_url:path}).eq('id',space.id);
   if (saved.error) { await sb.storage.from('attachments').remove([path]); return fail('Не удалось сохранить аватар. Сначала выполните channel-identity-migration.sql: ' + saved.error.message); }
   space.avatar_url = path; delete AVATAR_URLS[path]; delete AVATAR_URL_EXPIRES[path];
-  toast('Аватар канала обновлён'); await openSpace(space);
+  toast('Аватар обновлён'); await openSpace(space);
 }
 
 async function openSpace(s) {
@@ -1027,37 +1035,37 @@ async function openSpace(s) {
   var adm = localAdmin || isStaff();
   var canPost = s.type === 'channel' ? localAdmin : (!!s._myRole || isStaff());
 
+  var isGroup = s.type !== 'channel';
   var html = '<div class="card space-header-card"><div class="space-header-actions">' +
-    '<button class="btn ghost" data-back-spaces="1">← К списку каналов</button>' +
+    '<button class="btn ghost" data-back-spaces="1">← Ко всем пространствам</button>' +
     '<div class="row gap wrap">' +
     (!s._myRole ? (s._pending
       ? '<span class="badge gray">Заявка отправлена</span>'
-      : '<button class="btn primary" data-join="' + s.id + '">' + (s.privacy === 'private' ? 'Запросить доступ' : (s.type === 'channel' ? 'Подписаться' : 'Вступить')) + '</button>') : '') +
-    (localAdmin ? '<label class="btn ghost space-avatar-change">Аватар канала<input type="file" id="spaceAvatarPick" accept="image/*" hidden></label><button class="btn ghost" data-invite="' + s.id + '">Ссылка-приглашение</button>' : '') +
+      : '<button class="btn primary" data-join="' + s.id + '">' + (s.privacy === 'private' ? 'Запросить доступ' : (s.type === 'channel' ? 'Подписаться' : 'Вступить в группу')) + '</button>') : '') +
+    (localAdmin ? '<label class="btn ghost space-avatar-change">Аватар ' + (isGroup ? 'группы' : 'канала') + '<input type="file" id="spaceAvatarPick" accept="image/*" hidden></label><button class="btn ghost" data-invite="' + s.id + '">Ссылка-приглашение</button>' : '') +
     (adm ? '<button class="btn ghost" data-del-space="' + s.id + '">Удалить</button>' : '') +
     '</div></div>' +
     '<div class="space-row space-profile"><div class="space-ico">' + (s.avatar_url ? avatarMarkup({display_name:s.name,avatar_url:s.avatar_url}, 'space-avatar') : ini(s.name)) + '</div><div class="grow">' +
-    '<div class="space-title-line"><b>' + esc(s.name) + '</b> <span class="badge gray">' + (s.type === 'channel' ? 'Канал' : 'Сообщество') + '</span></div>' +
+    '<div class="space-title-line"><b>' + esc(s.name) + '</b> <span class="badge gray">' + (s.type === 'channel' ? 'Канал' : 'Группа') + '</span></div>' +
     '<div class="sub">' + nf(s._count) + ' участников · ' + (s.comments_enabled ? 'комментарии включены' : 'комментарии отключены') + '</div>' +
     (s.description ? '<div class="space-description">' + esc(s.description) + '</div>' : '') + '</div></div></div>';
 
   if (canPost) {
     html += '<section class="card space-composer-card">' +
-      '<div class="space-composer-heading"><div><h3>Новая публикация</h3><p>Поделитесь новостью или задайте вопрос участникам</p></div></div>' +
-      '<textarea id="spaceComposerText" class="space-composer-text" rows="4" placeholder="О чём хотите рассказать?"></textarea>' +
+      '<div class="space-composer-heading"><div><h3>' + (isGroup ? 'Новое сообщение' : 'Новая публикация') + '</h3><p>' + (isGroup ? 'Сообщение увидят все участники группы' : 'Поделитесь новостью или задайте вопрос подписчикам') + '</p></div></div>' +
+      '<textarea id="spaceComposerText" class="space-composer-text" rows="4" placeholder="' + (isGroup ? 'Напишите сообщение группе…' : 'О чём хотите рассказать?') + '"></textarea>' +
       '<div class="staged" id="stagedSpace"></div>' +
       '<div class="space-composer-footer"><div class="space-composer-tools">' +
       '<label class="space-tool"><input type="file" id="spacePickPhoto" accept="image/*" multiple hidden><span aria-hidden="true">▧</span> Фото</label>' +
       '<label class="space-tool"><input type="file" id="spacePickFile" multiple hidden><span aria-hidden="true">↥</span> Файл</label>' +
-      '<label class="space-comments-toggle"><input type="checkbox" id="spaceAllowComments"' + (s.comments_enabled ? ' checked' : '') + '> Комментарии</label>' +
-      '</div><button class="btn primary space-publish-btn" id="spacePublish">Опубликовать</button></div>' +
+      '<label class="space-comments-toggle"><input type="checkbox" id="spaceAllowComments"' + (s.comments_enabled ? ' checked' : '') + '> ' + (isGroup ? 'Разрешить ответы' : 'Комментарии') + '</label>' +
+      '</div><button class="btn primary space-publish-btn" id="spacePublish">' + (isGroup ? 'Отправить' : 'Опубликовать') + '</button></div>' +
       '<div class="space-composer-note">Можно прикрепить фото или файл размером до 100 МБ</div></section>';
   }
 
-  // Список участников и инструменты управления доступны только владельцу/администратору пространства
-  // или глобальной команде проекта.
-  if (adm) {
-    html += '<div class="card"><h3>Участники и управление</h3><div id="memberList" class="sub">Загрузка…</div></div>';
+  // Участники группы видны всем её участникам; инструменты управления — только администраторам.
+  if (adm || isGroup) {
+    html += '<div class="card space-members-card"><h3>' + (isGroup ? 'Участники группы' : 'Участники и управление') + '</h3><div id="memberList" class="sub">Загрузка…</div></div>';
   }
   if (localAdmin) {
     html += '<div class="card"><h3>Заявки на вступление</h3><div id="requestList" class="sub">Загрузка…</div></div>';
@@ -1070,7 +1078,7 @@ async function openSpace(s) {
   if ($('#spacePickFile')) $('#spacePickFile').onchange = function () { addStaged(this.files); this.value = ''; };
   if ($('#spaceAvatarPick')) $('#spaceAvatarPick').onchange = async function () { var f = this.files && this.files[0]; this.value = ''; if (f) await uploadSpaceAvatar(s, f); };
   loadSpacePosts();
-  if (adm) loadMembers(s.id, true);
+  if (adm || isGroup) loadMembers(s.id, adm);
   if (localAdmin) loadRequests(s.id);
 }
 async function loadMembers(spaceId, admin) {
@@ -1152,10 +1160,10 @@ $('#createSpace').onclick = async function () {
 
     var m = await sb.from('space_members').insert({ space_id: spaceId, user_id: ME.id, role: 'owner' });
     if (m.error) return fail('Пространство создано, но не удалось добавить вас в участники: ' + m.error.message);
-    if (avatarFile && $('#spType').value === 'channel') {
+    if (avatarFile) {
       var avatarPath = ME.id + '/spaces/' + spaceId + '/avatar-' + Date.now() + '-' + avatarFile.name.replace(/[^\w.-]+/g, '_').slice(-40);
       var avatarUpload = await sb.storage.from('attachments').upload(avatarPath, avatarFile, {contentType:avatarFile.type,upsert:false});
-      if (avatarUpload.error) toast('Канал создан, но аватар не загрузился: ' + avatarUpload.error.message);
+      if (avatarUpload.error) toast('Пространство создано, но аватар не загрузился: ' + avatarUpload.error.message);
       else { var avatarSave = await sb.from('spaces').update({avatar_url:avatarPath}).eq('id',spaceId); if (avatarSave.error) toast('Канал создан, но аватар не сохранился. Выполните channel-identity-migration.sql.'); }
     }
 
